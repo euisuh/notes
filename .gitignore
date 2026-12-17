@@ -22,3 +22,9 @@ __pycache__/
 .idea/
 .vscode/
 *.swp
+
+# Coding-agent notes (keep out of the repo)
+AGENTS.md
+CLAUDE.md
+HANDOFF*.md
+.claude/
