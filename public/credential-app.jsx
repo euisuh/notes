@@ -1,98 +1,54 @@
-// credential-app.jsx — per-service authentication gate
-const { useState, useEffect, useRef, useCallback } = React;
+import React, { useState, useEffect } from 'react';
+import { flushSync } from 'react-dom';
+import { createRoot } from 'react-dom/client';
+import { authenticate, deriveKey, fromB64, SALT_KEY, SESSION_KEY, toB64, withVault } from './notes-crypto';
 
-/* ───────── URL params ───────── */
-const PARAMS  = new URLSearchParams(location.search);
-const SVC_ID  = PARAMS.get('service') || '';
-const NEXT_PATH = PARAMS.get('next') || '';
+import { brand, useClock } from './site-chrome';
 
-function safeNextPath(fallback) {
-  if (NEXT_PATH.startsWith('/') && !NEXT_PATH.startsWith('//')) return NEXT_PATH;
-  return fallback;
-}
-
-/* ───────── notes encryption key ─────────
-   PBKDF2-SHA256 (600k iterations) over the passphrase with a per-browser
-   random salt → AES-GCM-256 key. The raw key is kept in sessionStorage for
-   this tab only; notes-app.jsx imports it as non-extractable. */
-const NOTES_SALT_KEY = 'ej_notes_salt';
-const NOTES_SESSION_KEY = 'ej_notes_key';
-const PBKDF2_ITERATIONS = 600000;
-
-const toB64 = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes)));
-const fromB64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+const service = new URLSearchParams(location.search).get('service');
 
 async function deriveNotesKey(passphrase) {
-  let saltB64 = localStorage.getItem(NOTES_SALT_KEY);
-  if (!saltB64) {
-    saltB64 = toB64(crypto.getRandomValues(new Uint8Array(16)));
-    localStorage.setItem(NOTES_SALT_KEY, saltB64);
-  }
-  const base = await crypto.subtle.importKey(
-    'raw', new TextEncoder().encode(passphrase), 'PBKDF2', false, ['deriveKey']);
-  const key = await crypto.subtle.deriveKey(
-    { name: 'PBKDF2', salt: fromB64(saltB64), iterations: PBKDF2_ITERATIONS, hash: 'SHA-256' },
-    base, { name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
-  sessionStorage.setItem(NOTES_SESSION_KEY, toB64(await crypto.subtle.exportKey('raw', key)));
+  const salt = await withVault(() => {
+    const existing = localStorage.getItem(SALT_KEY);
+    if (existing !== null) return fromB64(existing);
+    if (localStorage.getItem('ej_notes_enc') !== null) throw new Error('Missing encryption salt');
+    const fresh = crypto.getRandomValues(new Uint8Array(16));
+    localStorage.setItem(SALT_KEY, toB64(fresh));
+    return fresh;
+  });
+  const key = await deriveKey(passphrase, salt, true);
+  sessionStorage.setItem(SESSION_KEY, toB64(await crypto.subtle.exportKey('raw', key)));
 }
 
 /* ───────── service registry ───────── */
-const SERVICES = {
-  notes: {
-    name: 'Notes',
-    kind: 'Scratchpad',
-    glyph: 'NTS',
-    tone: '#c9b8ff',
-    headline: <>Your <span className="accent">scratchpad</span>.</>,
-    sub: <>fast markdown<span className="ser"> notes</span>.</>,
-    lede: <><b>Console passphrase</b> required to access your notes.</>,
-    guestLabel: 'CANCEL',
-    guestHint: 'Notes are private. No guest access.',
-    onAuth: () => {},
-    onGuest: () => { location.href = '/console'; },
-    redirect: async (auth, _qs, id, pw) => {
-      if (!auth) return;
-      let res;
-      try {
-        res = await fetch('/notes/api/auth', {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ id, password: pw }),
-        });
-      } catch (e) {
-        return 'Could not reach auth server. Try again.';
-      }
-      if (res.status === 429) return 'Too many attempts. Wait a minute and try again.';
-      if (!res.ok) return 'Incorrect credentials.';
-      // The server has set the HttpOnly session cookie. Now derive the
-      // note-encryption key from the same passphrase; it stays in this tab.
-      try {
-        await deriveNotesKey(pw);
-      } catch (e) {
-        return 'Signed in, but this browser could not derive the encryption key.';
-      }
-      location.href = '/notes';
-    },
+const SVC = {
+  name: 'Notes',
+  kind: 'Scratchpad',
+  glyph: 'NTS',
+  tone: '#c9b8ff',
+  headline: <>Your <span className="accent">scratchpad</span>.</>,
+  sub: <>fast markdown<span className="ser"> notes</span>.</>,
+  lede: <><b>Console passphrase</b> required to access your notes.</>,
+  guestHint: 'Notes are private. No guest access.',
+  redirect: async (id, pw) => {
+    let res;
+    try {
+      res = await authenticate(id, pw);
+    } catch (e) {
+      return 'Could not reach auth server. Try again.';
+    }
+    if (res.status === 429) return 'Too many attempts. Wait a minute and try again.';
+    if (res.status >= 500) return 'Authentication is unavailable. Try again shortly.';
+    if (!res.ok) return 'Incorrect credentials.';
+    // The server has set the HttpOnly session cookie. Now derive the
+    // note-encryption key from the same passphrase; it stays in this tab.
+    try {
+      await deriveNotesKey(pw);
+    } catch (e) {
+      return 'Signed in, but this browser could not derive the encryption key.';
+    }
   },
 };
-
-const FALLBACK = {
-  name: 'Tool',
-  kind: 'Private',
-  glyph: '···',
-  tone: 'var(--accent)',
-  headline: <>Authenticate<span className="accent">.</span></>,
-  sub: <>verify your<span className="ser"> identity</span>.</>,
-  lede: <><b>Any email and password</b> grants access on this device.</>,
-  guestLabel: 'CONTINUE AS GUEST',
-  guestHint: 'Guest mode provides limited access.',
-  onAuth: () => {},
-  onGuest: () => {},
-  redirect: (_auth, _qs) => { location.href = '/console'; },
-};
-
-const SVC = SERVICES[SVC_ID] || FALLBACK;
 
 /* ───────── icons ───────── */
 function Ico({ d, size = 16, sw = 1.7, style }) {
@@ -107,26 +63,9 @@ const IC = {
   arrow:  'M5 12h14|M13 6l6 6-6 6',
   eye:    'M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z|M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z',
   eyeOff: 'M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94|M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19|M1 1l22 22',
-  shield: 'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z',
   sun:    'M12 4V2|M12 22v-2|M4 12H2|M22 12h-2|M5 5l-1.4-1.4|M20.4 20.4 19 19|M5 19l-1.4 1.4|M20.4 3.6 19 5|M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8z',
   moon:   'M21 12.8A8.6 8.6 0 1 1 11.2 3 6.7 6.7 0 0 0 21 12.8z',
 };
-
-function useClock() {
-  const [t, setT] = useState('');
-  useEffect(() => {
-    const fmt = () => {
-      const d = new Date();
-      const kst = d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Seoul' });
-      const utc = d.toLocaleTimeString('en-GB', { hour12: false, timeZone: 'UTC' });
-      setT(`${kst} KST · ${utc} UTC`);
-    };
-    fmt();
-    const id = setInterval(fmt, 1000);
-    return () => clearInterval(id);
-  }, []);
-  return t;
-}
 
 function App() {
   const [theme, setTheme] = useState(() => {
@@ -150,53 +89,15 @@ function App() {
 
   const clock = useClock();
   const toggleTheme = () => setTheme((t) => t === 'dark' ? 'light' : 'dark');
-  const goConsole = useCallback(() => {
-    location.href = '/console';
-  }, []);
-
-  const buildQs = useCallback(() => {
-    return new URLSearchParams();
-  }, []);
-
-  useEffect(() => {
-    const isEditable = (el) => {
-      if (!el) return false;
-      const tag = el.tagName;
-      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
-    };
-
-    const onKey = (e) => {
-      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        goConsole();
-        return;
-      }
-      if (e.key.toLowerCase() === 'c' && !isEditable(e.target)) {
-        e.preventDefault();
-        goConsole();
-      }
-    };
-
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [goConsole]);
-
   const submit = async (e) => {
     e.preventDefault();
     const id = identifier.trim();
     if (!id || !pw) { setErr('Username and password required.'); return; }
     setErr(''); setBusy(true);
-    const name = id.includes('@') ? id.split('@')[0] : id;
-    const u = { name, email: id, guest: false };
-    SVC.onAuth(u);
-    const errMsg = await SVC.redirect(true, buildQs(), id, pw);
-    if (errMsg) { setErr(errMsg); setBusy(false); }
-  };
-
-  const guest = async () => {
-    SVC.onGuest();
-    await SVC.redirect(false, buildQs(), '', '');
+    const errMsg = await SVC.redirect(id, pw);
+    if (errMsg) { setErr(errMsg); setBusy(false); return; }
+    flushSync(() => { setPw(''); setShow(false); });
+    location.replace('/notes');
   };
 
   return (
@@ -205,12 +106,8 @@ function App() {
       <div className="topbar">
         <div className="topbar-inner">
           <span className="dot"></span>
-          <a className="brand" href="/">EUISUH.JEONG</a>
+          <a className="brand" href="/">{brand}</a>
           <span className="spacer"></span>
-          <a className="back-link" href="/console">
-            <Ico d={IC.arrow} size={13} sw={1.6} style={{ transform: 'rotate(180deg)' }} />
-            console
-          </a>
           <button className="theme-toggle" onClick={toggleTheme}
             title={theme === 'dark' ? 'Light mode' : 'Dark mode'}
             aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}>
@@ -277,13 +174,6 @@ function App() {
             </button>
           </form>
 
-          {/* guest divider */}
-          <div className="cred-divider"><span className="cred-or">OR</span></div>
-
-          <button onClick={guest} className="cred-btn-ghost">
-            <Ico d={IC.shield} size={16} /> {SVC.guestLabel}
-          </button>
-
           <p className="cred-hint">{SVC.guestHint}</p>
         </div>
       </div>
@@ -291,4 +181,6 @@ function App() {
   );
 }
 
-ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+createRoot(document.getElementById('root')).render(service === 'notes' || service === null
+  ? <App />
+  : <main className="cred-wrap"><p role="alert">Unknown service.</p><a href="/credential">Open Notes login</a></main>);
