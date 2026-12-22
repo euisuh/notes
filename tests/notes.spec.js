@@ -192,6 +192,7 @@ test('concurrent tabs keep new notes and preserve both conflicting edits', async
     await page.locator('.note-row').filter({
       has: page.getByText(name, { exact: true }),
     }).click();
+    await expect(title(page)).toHaveValue(name);
     await expect(body(page)).toHaveValue(/revision/);
     revisions.push(await body(page).inputValue());
   }
