@@ -5,17 +5,8 @@
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <title>Notes — Console</title>
 <meta name="robots" content="noindex, nofollow" />
-<script>
-  (function () {
-    try {
-      var th = localStorage.getItem('ej_theme');
-      if (th === 'light' || th === 'dark') document.documentElement.setAttribute('data-theme', th);
-    } catch (e) {}
-  })();
-</script>
-<link rel="preconnect" href="https://fonts.googleapis.com" />
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Space+Grotesk:wght@400;500;700&family=Newsreader:ital,wght@0,400;1,400&display=swap" rel="stylesheet" />
+<script src="/theme.js"></script>
+<link rel="stylesheet" href="/fonts/fonts.css" />
 <style>
   :root {
     --accent: #7dd3fc;
@@ -75,10 +66,8 @@
   .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 12px var(--accent); animation: pulse 2.4s ease-in-out infinite; flex: 0 0 auto; }
   @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
   .topbar .brand { color: var(--text); letter-spacing: 0.02em; white-space: nowrap; }
-  .topbar .nav { display: flex; gap: 14px; margin-left: auto; }
-  .topbar .nav a { color: var(--text-dim); transition: color .2s; }
-  .topbar .nav a:hover { color: var(--accent); }
-  .topbar .clock { color: var(--text-dim); min-width: 164px; white-space: nowrap; }
+  .topbar .spacer { flex: 1; }
+  .topbar .clock { color: var(--text-dim); white-space: nowrap; }
   .theme-toggle {
     appearance: none;
     background: transparent;
@@ -259,7 +248,6 @@
 
   @media (max-width: 880px) {
     .topbar-inner { padding: 10px 18px; gap: 10px; flex-wrap: nowrap; }
-    .topbar .nav, .topbar .clock { display: none; }
     .theme-toggle { margin-left: auto; }
     .wrap { padding: 0 18px 36px; }
     .hero { padding: 48px 0 24px; }
@@ -275,16 +263,16 @@
     .editor-foot { align-items: flex-start; }
     .foot-spacer { display: none; }
   }
+  .note-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+  .markdown-preview { overflow-wrap: anywhere; }
+  .markdown-preview pre { overflow: auto; }
 </style>
 </head>
 <body>
   <div class="grid-bg"></div>
   <div class="scan"></div>
-  <div id="root"></div>
+  <div id="root" data-brand="notes" data-tz=""></div>
 
-  <script src="https://unpkg.com/react@18.3.1/umd/react.development.js" integrity="sha384-hD6/rw4ppMLGNu3tX5cjIb+uRZ7UkRJ6BPkLpg4hAu/6onKUg4lLsHAs9EBPT82L" crossorigin="anonymous"></script>
-  <script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.development.js" integrity="sha384-u6aeetuaXnQ38mYT8rp6sbXaQe3NL9t+IBXmnYxwkUI2Hw4bsp2Wvmx4yRQF1uAm" crossorigin="anonymous"></script>
-  <script src="https://unpkg.com/@babel/standalone@7.29.0/babel.min.js" integrity="sha384-m08KidiNqLdpJqLq95G/LEi8Qvjl/xUYll3QILypMoQ65QorJ9Lvtp2RXYGBFj1y" crossorigin="anonymous"></script>
-  <script type="text/babel" src="/notes-app.jsx?v=2"></script>
+  <script defer src="/notes-app.js"></script>
 </body>
 </html>
