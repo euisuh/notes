@@ -98,6 +98,42 @@ test('wrong key preserves ciphertext and previous password recovers it', async (
   expect(await blob(page)).toBe(corrupt);
 });
 
+test('Back after lock does not restore the submitted password', async ({ browser }) => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(url + '/robots.txt');
+    await page.goto(url + '/credential?service=notes');
+    await page.getByLabel('Username or Email').fill(user);
+    await page.getByLabel('Password', { exact: true }).fill(password);
+    await page.getByRole('button', { name: 'Unlock Notes' }).click();
+    await page.getByRole('button', { name: 'lock', exact: true }).click();
+    await expect(page).toHaveURL(/\/credential\?service=notes$/);
+    await page.goBack();
+    await expect(page).toHaveURL(/\/robots\.txt$/);
+    await page.goForward();
+    await expect(page.getByLabel('Password', { exact: true })).toHaveValue('');
+  } finally {
+    await page.close();
+  }
+});
+
+test('public demo previews edits without creating a vault or session', async ({ browser }) => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(url + '/demo/');
+    await page.getByLabel('Markdown', { exact: true }).fill('# Demo edit\n\n**Visible text**');
+    const preview = page.getByRole('region', { name: 'Markdown preview' });
+    await expect(preview.getByRole('heading', { name: 'Demo edit' })).toBeVisible();
+    await expect(preview.locator('strong')).toHaveText('Visible text');
+    expect(await page.evaluate(() => [localStorage.length, sessionStorage.length])).toEqual([0, 0]);
+    expect(await page.context().cookies()).toEqual([]);
+    await page.reload();
+    await expect(preview.getByRole('heading', { name: 'Weekend plans' })).toBeVisible();
+  } finally {
+    await page.close();
+  }
+});
+
 test('validates the whole migration and retains plaintext if writing fails', async ({ page }) => {
   await page.goto('/notes');
   const records = [note('Legacy', 'legacy plaintext')];

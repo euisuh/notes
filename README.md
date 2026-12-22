@@ -4,6 +4,8 @@ A local-first markdown scratchpad. Notes are encrypted in the browser and stored
 
 **Live:** [uiseoya.com/credential?service=notes](https://uiseoya.com/credential?service=notes)
 
+The public Markdown demo lets visitors edit a sample and see the real renderer without signing in. Open `/demo/` on a current build. To publish it on GitHub Pages, set Pages to **GitHub Actions** and run the **demo** workflow. The workflow publishes only the sample editor.
+
 ---
 
 ## Screenshots
@@ -63,16 +65,6 @@ Sessions expire after 12 hours. Changing `NOTES_CREDENTIAL` or `NOTES_SESSION_SE
 
 - Docker + Docker Compose
 
-### Prebuilt images
-
-After the first tagged release, copy `docker-compose.yml` into a directory and create a `.env` there using the settings below.
-
-```bash
-docker compose up -d --no-build
-```
-
-The tag workflow publishes both images for Linux amd64 and arm64. Set `NOTES_VERSION` to a release tag to pin both services. For the first publication, the maintainer must make both GHCR packages public for anonymous pulls.
-
 ### Build from source
 
 ```bash
@@ -85,6 +77,10 @@ docker compose up -d --build
 Runs on `127.0.0.1:8088` by default. Use HTTPS through a reverse proxy for production. The browser needs a secure context and Web Locks support to edit notes.
 
 Close notes tabs from the previous release before editing after an upgrade.
+
+### Container releases
+
+The tag workflow runs CI before publishing the `notes` and `notes-auth` images for Linux amd64 and arm64. Build from source until both GHCR packages can be pulled anonymously.
 
 For custom branding in a source build, edit `data-brand` and `data-tz` on the root element in both page templates. The defaults are `notes` and the browser's local timezone. For a fixed timezone, use an IANA name such as `Asia/Seoul`.
 
@@ -149,9 +145,9 @@ On first load after upgrading, plaintext notes in `localStorage['ej_notes']` are
 ### Backups and password changes
 
 - Choose **export encrypted backup** for a portable versioned vault. It includes the salt and ciphertext. Import prompts for the password used at export and encrypts the merged notes under this browser's current key.
-- Choose **export plaintext JSON** when you need readable data. Treat that file as private. Both formats import by note ID. Newer notes overwrite existing revisions. Older or equally dated notes with differing content become import copies. The import notice lists the number added, overwritten, and copied. Imports are limited to 8 MiB per file, 10,000 notes, and 1,048,576 UTF-16 code units per string.
+- Choose **export plaintext JSON** when you need readable data. Treat that file as private. Both formats import by note ID. Newer notes overwrite existing revisions. Older or equally dated notes with differing content become import copies. The import notice lists the number added, overwritten, and copied. Vault writes must fit within 10,000 notes, 1,048,576 UTF-16 code units per string, and an 8 MiB encrypted backup. The browser's storage quota can be lower.
 - Before rotating the login password, export an encrypted backup. After rotation, sign in with the new password, re-enter your current credentials on the recovery screen, and enter the old password to re-encrypt the vault. On a fresh profile, import the backup.
-- To recover an encrypted backup without a running app, use the Node CLI described in the [v1 vault format](docs/vault-format.md).
+- The offline recovery CLI can decrypt the full JSON backup or write one note's original Markdown by ID. See the [v1 vault format and recovery commands](docs/vault-format.md).
 
 ---
 

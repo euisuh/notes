@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import { authenticate, deriveKey, fromB64, SALT_KEY, SESSION_KEY, toB64, withVault } from './notes-crypto';
 
@@ -46,7 +47,6 @@ const SVC = {
     } catch (e) {
       return 'Signed in, but this browser could not derive the encryption key.';
     }
-    location.href = '/notes';
   },
 };
 
@@ -95,7 +95,9 @@ function App() {
     if (!id || !pw) { setErr('Username and password required.'); return; }
     setErr(''); setBusy(true);
     const errMsg = await SVC.redirect(id, pw);
-    if (errMsg) { setErr(errMsg); setBusy(false); }
+    if (errMsg) { setErr(errMsg); setBusy(false); return; }
+    flushSync(() => { setPw(''); setShow(false); });
+    location.replace('/notes');
   };
 
   return (

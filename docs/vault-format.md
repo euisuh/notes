@@ -27,3 +27,5 @@ unset backup_password
 ```
 
 A failed check exits nonzero and produces no plaintext. The shell may create an empty output file on failure. Keep recovered JSON private.
+
+To recover just one note as Markdown, find its ID in the JSON output, then replace the `node` invocation above with `node scripts/decrypt-vault.mjs backup.json --markdown NOTE_ID` and redirect to a new `.md` file. This writes the selected note's original body. An unknown ID exits nonzero with empty stdout.

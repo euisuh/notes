@@ -3,10 +3,11 @@ import { createInterface } from 'node:readline/promises';
 import { MAX_BACKUP_BYTES, openBackup } from '../public/notes-crypto.js';
 
 try {
-  if (process.argv.length !== 3 || process.stdin.isTTY) {
-    throw new Error('Usage: supply the password on stdin and run node scripts/decrypt-vault.mjs <backup.json>');
+  const [path, format, noteId, ...extra] = process.argv.slice(2);
+  if (!path || (format !== undefined && (format !== '--markdown' || !noteId)) || extra.length || process.stdin.isTTY) {
+    throw new Error('Usage: supply the password on stdin and run node scripts/decrypt-vault.mjs <backup.json> [--markdown <note-id>]');
   }
-  const file = await open(process.argv[2]);
+  const file = await open(path);
   let data;
   try {
     const info = await file.stat();
@@ -29,7 +30,13 @@ try {
     const { value: password, done } = await input[Symbol.asyncIterator]().next();
     if (done) throw new Error('No password supplied on stdin.');
     const notes = await openBackup(data, password);
-    process.stdout.write(JSON.stringify(notes, null, 2) + '\n');
+    if (format === '--markdown') {
+      const note = notes.find(({ id }) => id === noteId);
+      if (!note) throw new Error('No note found with that ID.');
+      process.stdout.write(note.body);
+    } else {
+      process.stdout.write(JSON.stringify(notes, null, 2) + '\n');
+    }
   } finally {
     input.close();
   }

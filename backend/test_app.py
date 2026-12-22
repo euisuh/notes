@@ -109,6 +109,12 @@ class AuthTests(unittest.TestCase):
         r = self.client.post('/keyring/api/auth', json={'id': 'me@example.com', 'password': 'correct horse'})
         self.assertEqual(r.status_code, 404)
 
+    def test_empty_notes_credential_disables_legacy_fallback(self):
+        env = {'NOTES_CREDENTIAL': '', 'KEYRING_CREDENTIAL': 'old@example.com:pw'}
+        with mock.patch.dict(os.environ, env):
+            self.assertEqual(self.login('old@example.com', 'pw').status_code, 500)
+            self.assertEqual(self.client.get('/notes/api/session').status_code, 401)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -2,7 +2,7 @@
   "name": "notes",
   "private": true,
   "scripts": {
-    "build": "esbuild public/notes-app.jsx public/credential-app.jsx public/theme.js --bundle --minify --outdir=dist && cp -R public/notes public/credential public/fonts public/favicon.* public/robots.txt dist/",
+    "build": "esbuild public/notes-app.jsx public/credential-app.jsx public/theme.js public/demo/editor.jsx --bundle --minify --outbase=public --outdir=dist && cp -R public/notes public/credential public/fonts public/favicon.* public/robots.txt dist/ && cp public/demo/index.html dist/demo/",
     "test": "playwright test",
     "test:unit": "node --test tests/vault.unit.mjs"
   },

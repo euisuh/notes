@@ -20,7 +20,7 @@ failure_lock = Lock()
 def _credential():
     # KEYRING_CREDENTIAL is a migration fallback for deployments created
     # before the rename. Remove once every .env uses NOTES_CREDENTIAL.
-    raw = os.environ.get('NOTES_CREDENTIAL') or os.environ.get('KEYRING_CREDENTIAL', '')
+    raw = os.environ.get('NOTES_CREDENTIAL', os.environ.get('KEYRING_CREDENTIAL', ''))
     parts = raw.split(':', 1)
     if len(parts) != 2 or not parts[0] or not parts[1]:
         return None

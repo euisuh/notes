@@ -11,6 +11,7 @@ export const fromB64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 export const SALT_KEY = 'ej_notes_salt';
 export const SESSION_KEY = 'ej_notes_key';
 export const MAX_BACKUP_BYTES = 8 * 1024 * 1024;
+export const MAX_NOTE_FIELD_LENGTH = 1024 * 1024;
 export const withVault = (operation) => navigator.locks.request('ej_notes_enc', operation);
 
 export const authenticate = (id, password) => fetch('/notes/api/auth', {
@@ -48,7 +49,7 @@ export function validateImport(notes) {
   if (Array.isArray(notes) && notes.length > 10000) throw new Error('Backup exceeds the note count limit.');
   validateNotes(notes);
   if (notes.some((note) => Object.values(note).some(
-    (value) => typeof value === 'string' && value.length > 1024 * 1024))) {
+    (value) => typeof value === 'string' && value.length > MAX_NOTE_FIELD_LENGTH))) {
     throw new Error('Backup exceeds the field size limit.');
   }
   return notes;
@@ -76,7 +77,11 @@ export function mergeNotes(current, incoming) {
       counts.copied++;
     }
   }
-  return { notes: [...merged.values()], counts };
+  return { notes: validateImport([...merged.values()]), counts };
+}
+
+export function serializeBackup(blob, salt) {
+  return JSON.stringify({ format: 'notes-vault', version: 1, salt, blob: JSON.parse(blob) });
 }
 
 export async function openBackup(data, passphrase) {
@@ -97,10 +102,16 @@ export async function openBackup(data, passphrase) {
 }
 
 export async function encryptNotes(notes, key) {
+  const plaintext = new TextEncoder().encode(JSON.stringify(validateImport(notes)));
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key,
-    new TextEncoder().encode(JSON.stringify(notes)));
-  return JSON.stringify({ v: 1, iv: toB64(iv), ct: toB64(ct) });
+  const blob = { v: 1, iv: toB64(iv), ct: '' };
+  const overhead = serializeBackup(JSON.stringify(blob), 'A'.repeat(24)).length;
+  // AES-GCM appends a 16-byte tag before Base64 encoding.
+  if (overhead + 4 * Math.ceil((plaintext.length + 16) / 3) > MAX_BACKUP_BYTES) {
+    throw new Error('Backup exceeds the 8 MiB file limit.');
+  }
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plaintext);
+  return JSON.stringify({ ...blob, ct: toB64(ct) });
 }
 
 export async function decryptNotes(blob, key) {

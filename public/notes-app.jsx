@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Markdown } from './markdown';
-import { authenticate, decryptNotes, deriveKey, encryptNotes, fromB64, MAX_BACKUP_BYTES, mergeNotes, openBackup, SALT_KEY, SESSION_KEY, toB64, validateImport, validateNotes, withVault } from './notes-crypto';
+import { authenticate, decryptNotes, deriveKey, encryptNotes, fromB64, MAX_BACKUP_BYTES, MAX_NOTE_FIELD_LENGTH, mergeNotes, openBackup, SALT_KEY, serializeBackup, SESSION_KEY, toB64, validateImport, validateNotes, withVault } from './notes-crypto';
 import { brand, useClock } from './site-chrome';
 
 const STORE_KEY = 'ej_notes';
@@ -293,7 +293,7 @@ function App({ initialNotes, initialNotice = '' }) {
       if (await flush()) await operation();
     } catch (error) {
       console.error('notes: operation failed', error);
-      setNotice('Operation failed. Stored notes were left untouched.');
+      setNotice(`Operation failed. Stored notes were left untouched. ${error.message}`);
     } finally {
       busy.current = false;
       setWorking(false);
@@ -349,13 +349,15 @@ function App({ initialNotes, initialNotice = '' }) {
   function exportNotes(encrypted) {
     void afterSave(() => withVault(async () => {
       const current = await readNotes(notesKey);
-      let data = current;
+      let data = JSON.stringify(validateImport(current));
       if (encrypted) {
         const salt = localStorage.getItem(SALT_KEY);
         if (salt === null || fromB64(salt).length !== 16) throw new Error('Invalid vault salt');
-        data = { format: 'notes-vault', version: 1, salt, blob: JSON.parse(await encryptNotes(current, notesKey)) };
+        data = serializeBackup(await encryptNotes(current, notesKey), salt);
       }
-      const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+      const file = new Blob([data], { type: 'application/json' });
+      if (file.size > MAX_BACKUP_BYTES) throw new Error('Backup exceeds the 8 MiB file limit.');
+      const url = URL.createObjectURL(file);
       const link = document.createElement('a');
       link.href = url;
       link.download = `${encrypted ? 'notes-vault' : 'notes'}-${new Date().toISOString().slice(0, 10)}.json`;
@@ -471,6 +473,7 @@ function App({ initialNotes, initialNotice = '' }) {
                 ref={titleRef}
                 readOnly={working}
                 className="title-input"
+                maxLength={MAX_NOTE_FIELD_LENGTH}
                 value={draft.title}
                 onChange={(e) => updateDraft({ title: e.target.value })}
                 placeholder="Untitled"
@@ -481,6 +484,7 @@ function App({ initialNotes, initialNotice = '' }) {
                 : <textarea
                 readOnly={working}
                 className="body-input"
+                maxLength={MAX_NOTE_FIELD_LENGTH}
                 value={draft.body}
                 onChange={(e) => updateDraft({ body: e.target.value })}
                 placeholder="Write here..."
