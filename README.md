@@ -18,7 +18,9 @@ A local-first markdown scratchpad. Notes are encrypted in the browser and stored
 
 - Create, edit, delete, and pin notes
 - Full-text search across title and body
-- Auto-save with 800 ms debounce, flush on page unload
+- Autosave after 800 ms and cross-tab updates with conflict copies
+- Markdown preview for headings, lists, quotes, emphasis, and code
+- Portable encrypted backup and restore, plus plaintext JSON import and export
 - Word count and relative timestamps
 - Pinned notes sort to top
 - Dark / light theme toggle
@@ -29,7 +31,7 @@ A local-first markdown scratchpad. Notes are encrypted in the browser and stored
 
 | Layer | Technology |
 |-------|-----------|
-| Frontend | Vanilla HTML + React 18 (UMD) + Babel standalone — no build step |
+| Frontend | Static HTML + production React 18 bundled with esbuild |
 | Styles | CSS custom properties, dark/light themes |
 | Auth backend | Flask 3 + Gunicorn (`/notes/api/auth`, `/notes/api/session`, `/notes/api/logout`) |
 | Server | nginx:alpine |
@@ -49,9 +51,9 @@ Browser
             localStorage['ej_notes_enc']  ← AES-GCM ciphertext of all notes
 ```
 
-Access control is enforced by nginx. `/notes`, everything under `/notes/` (including `/notes/index.html`), and `/notes-app.jsx` are served only when the backend accepts the `notes_session` cookie. Without it nginx answers `302 → /credential?service=notes`. The client does not decide access.
+Access control is enforced by nginx. `/notes`, everything under `/notes/` (including `/notes/index.html`), and `/notes-app.js` are served only when the backend accepts the `notes_session` cookie. Without it nginx answers `302 → /credential?service=notes`. The client does not decide access.
 
-The cookie is signed with `NOTES_SESSION_SECRET` (itsdangerous) and expires after 12 hours. Logging out (`lock` button) clears the cookie and the in-tab key. There is no server-side session store, so a stolen cookie stays valid until it expires or the secret is rotated.
+Sessions expire after 12 hours. Changing `NOTES_CREDENTIAL` or `NOTES_SESSION_SECRET` and recreating the backend invalidates existing cookies. The lock button immediately closes the editor, clears the key in that tab, and attempts to clear the browser cookie.
 
 ---
 
@@ -66,12 +68,15 @@ The cookie is signed with `NOTES_SESSION_SECRET` (itsdangerous) and expires afte
 ```bash
 git clone https://github.com/euisuh/notes.git
 cd notes
-cp .env.example .env
-# Edit .env: set NOTES_CREDENTIAL and NOTES_SESSION_SECRET (see .env.example)
+# Create .env with NOTES_CREDENTIAL and NOTES_SESSION_SECRET from the table below.
 docker compose up -d --build
 ```
 
-Runs on `127.0.0.1:8088` by default. Reverse-proxy through nginx or nginx-proxy-manager for production TLS.
+Runs on `127.0.0.1:8088` by default. Use HTTPS through a reverse proxy for production. The browser needs a secure context and Web Locks support to edit notes.
+
+Close notes tabs from the previous release before editing after an upgrade.
+
+When using a reverse proxy, set `NOTES_TRUSTED_PROXY` to the exact proxy peer IP as seen by the notes nginx container, which may be the Docker bridge gateway. Restrict the listener to that proxy and have the edge proxy overwrite the incoming header with the actual client address. For a single nginx edge, use `proxy_set_header X-Forwarded-For $remote_addr;`. Recreate nginx after changing the setting. With the default value, TCP forwarding headers are ignored and proxied clients share the apparent peer's rate limit.
 
 ### Environment variables
 
@@ -80,6 +85,7 @@ Runs on `127.0.0.1:8088` by default. Reverse-proxy through nginx or nginx-proxy-
 | `NOTES_CREDENTIAL` | Login credential (`identifier:password`). The password is also the encryption passphrase. | none (login refused) |
 | `NOTES_SESSION_SECRET` | Key that signs the session cookie, ≥ 32 chars. Rotating it signs everyone out. | none (login refused) |
 | `NOTES_COOKIE_SECURE` | `0` drops the `Secure` cookie flag, for plain-HTTP testing on a non-localhost host only | `1` |
+| `NOTES_TRUSTED_PROXY` | Trusted proxy IP or narrowly scoped CIDR for `X-Forwarded-For`. | `unix:` |
 | `KEYRING_CREDENTIAL` | Deprecated fallback, read only when `NOTES_CREDENTIAL` is unset. Kept so existing `.env` files keep working. | — |
 
 ### Health check
@@ -92,11 +98,17 @@ curl http://localhost:8088/notes/api/health
 ### Tests
 
 ```bash
-cd backend && python -m unittest -v          # auth backend unit tests
-CRED_ID=... CRED_PW=... tests/gate_test.sh   # end-to-end nginx gate, against a running stack
+python -m pip install --require-hashes -r backend/requirements.txt
+(cd backend && python -m unittest -v)
+npm ci
+npm run build
+npx playwright install chromium
+# Against a running stack, with CRED_ID and CRED_PW set to its test login:
+npm test
+tests/gate_test.sh
 ```
 
-CI (`.github/workflows/ci.yml`) runs both: unit tests, then `docker compose up` and the gate test.
+CI runs the frontend build, dependency audit, backend unit tests, nginx config check, Chromium tests, and HTTP gate tests. Run the gate test last because it exhausts the login rate limit.
 
 ### Local dev
 
@@ -119,7 +131,13 @@ The key is PBKDF2-SHA256 over the login password, 600,000 iterations, with the s
    "createdAt": "ISO 8601", "updatedAt": "ISO 8601" }]
 ```
 
-On first load after upgrading, plaintext notes in `localStorage['ej_notes']` are encrypted into `ej_notes_enc`; the plaintext key is removed only after the ciphertext decrypts back to the same number of notes.
+On first load after upgrading, plaintext notes in `localStorage['ej_notes']` are encrypted into `ej_notes_enc`; the plaintext key is removed only after the entire validated array round-trips with identical content. If validation or storage fails, the editor stays locked and the original stays available.
+
+### Backups and password changes
+
+- Choose **export encrypted backup** for a portable versioned vault. It includes the salt and ciphertext. Import prompts for the password used at export and encrypts the merged notes under this browser's current key.
+- Choose **export plaintext JSON** when you need readable data. Treat that file as private. Both formats import by note ID, keeping the newer revision and saving a copy of a differing equal revision.
+- Before rotating the login password, export an encrypted backup. After rotation, sign in with the new password, choose **use previous password**, and enter the old password to re-encrypt the existing vault in place. If restoring on a fresh profile, import the backup instead.
 
 ---
 
@@ -128,10 +146,10 @@ On first load after upgrading, plaintext notes in `localStorage['ej_notes']` are
 ```
 public/
   notes/
-    index.html          # Notes app shell (self-contained CSS + fonts)
+    index.html          # Notes app shell and styles
   credential/
     index.html          # Auth gate shell
-  notes-app.jsx         # Full notes app (served only with a valid session)
+  notes-app.jsx         # Compiled to the gated notes-app.js
   credential-app.jsx    # Auth gate (notes service only)
   favicon.ico / favicon.png / robots.txt
 backend/
@@ -140,10 +158,9 @@ backend/
   requirements.txt
   Dockerfile
 nginx.conf              # Routes and gate: /notes (auth_request), /credential, /notes/api/
-tests/gate_test.sh      # End-to-end gate test
+tests/                  # HTTP gate and Chromium persistence tests
 Dockerfile              # nginx image
 docker-compose.yml
-.env.example
 ```
 
 ---
@@ -151,21 +168,20 @@ docker-compose.yml
 ## Security notes
 
 - The notes page and script are gated server-side by nginx `auth_request`. Opening `/notes/index.html` directly without a valid session redirects to the login page.
-- Login attempts are limited to 5 per minute per client IP (burst 5) by nginx; extra attempts get `429`. Behind a reverse proxy all clients share the proxy's IP, so they share that limit.
+- Login attempts are limited to 5 per minute per client IP (burst 5) by nginx; extra attempts get `429`. Behind a configured trusted proxy, nginx uses the forwarded client IP. Flask also limits repeated failures per client and identifier bucket.
 - The credential is compared in constant time. It is read from the environment only.
 - Notes are encrypted at rest in `localStorage` with a key derived from the login password.
-- nginx sends `X-Frame-Options`, `X-Content-Type-Options`, and `Referrer-Policy` headers. Gated responses also send `Cache-Control: private, no-store`.
+- nginx sends security headers on pages and assets. CSP allows only same-origin scripts. Gated responses also send `Cache-Control: private, no-store`.
 - The credential gate is marked `noindex, nofollow`. `robots.txt` disallows all crawlers.
 
 ### Limitations
 
 - The encryption protects data at rest in the browser profile. While a tab is unlocked, the raw key sits in that tab's `sessionStorage` (which browsers may write to disk for session restore), readable by any script running on the page; it is not protected against XSS or a compromised browser.
-- Changing the password in `NOTES_CREDENTIAL` makes existing encrypted notes unreadable (the app shows a "could not be decrypted" screen and leaves the data untouched). There is no re-encryption or export flow.
-- Clearing site data deletes the salt and the notes together. There is no backup or sync.
+- Clearing site data deletes the local vault and its salt. Recovery requires a backup and, for encrypted backups, the original password. Notes do not sync across browser profiles or devices.
 - Saves are encrypted asynchronously. An edit made in the last ~800 ms before the tab is closed is flushed on `visibilitychange`/`pagehide` on a best-effort basis and can be lost if the browser tears the page down first.
 - If existing plaintext notes cannot be encrypted on first load (e.g. storage full), editing is disabled and the plaintext is kept until a reload succeeds.
 - Corrupt-payload backups from before this change (`ej_notes_corrupt_*`) are plaintext and are not migrated.
-- Sessions are stateless: logout clears the cookie in that browser, but a copied cookie stays valid until it expires (12 h) or `NOTES_SESSION_SECRET` changes.
+- Sessions are stateless: logout clears the cookie in that browser, but a copied cookie stays valid until it expires (12 h) or the login credential or session secret changes.
 
 ---
 

@@ -1,52 +1,44 @@
-// notes-app.jsx — private local scratchpad
-const { useCallback, useEffect, useMemo, useRef, useState } = React;
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { Markdown } from './markdown';
+import { decryptNotes, deriveKey, encryptNotes, fromB64, SALT_KEY, SESSION_KEY, validateNotes, withVault } from './notes-crypto';
 
-// Access control is enforced by nginx (auth_request against the backend
-// session cookie). This script is only served to authenticated sessions.
-const STORE_KEY = 'ej_notes';          // legacy plaintext store, migrated then removed
-const ENC_STORE_KEY = 'ej_notes_enc';  // {v, iv, ct} AES-GCM ciphertext of the notes array
-const SESSION_KEY = 'ej_notes_key';    // raw AES key from credential-app.jsx (sessionStorage)
+const STORE_KEY = 'ej_notes';
+const ENC_STORE_KEY = 'ej_notes_enc';
 const THEME_KEY = 'ej_theme';
+let notesKey;
+let root;
 
 function redirectToCredential() {
   location.replace('/credential?service=notes');
 }
 
-async function signOut() {
+async function signOut(pendingSave) {
+  notesKey = null;
+  root.unmount();
   try { sessionStorage.removeItem(SESSION_KEY); } catch (e) {}
-  try { await fetch('/notes/api/logout', { method: 'POST', credentials: 'same-origin' }); } catch (e) {}
+  try {
+    await fetch('/notes/api/logout', {
+      method: 'POST', credentials: 'same-origin', signal: AbortSignal.timeout(2000),
+    });
+  } catch (e) {}
+  if (pendingSave) {
+    await Promise.race([pendingSave, new Promise((resolve) => setTimeout(resolve, 1000))]);
+  }
   redirectToCredential();
 }
 
-/* ───────── encryption at rest ───────── */
-function toB64(buf) {
-  const b = new Uint8Array(buf);
-  let s = '';
-  for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));
-  return btoa(s);
-}
-const fromB64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
-
-let notesKey = null;
-
-async function loadKey() {
-  const raw = sessionStorage.getItem(SESSION_KEY);
-  if (!raw) return null;
-  return crypto.subtle.importKey('raw', fromB64(raw), 'AES-GCM', false, ['encrypt', 'decrypt']);
+async function readNotes(key) {
+  const blob = localStorage.getItem(ENC_STORE_KEY);
+  return blob === null ? [] : decryptNotes(blob, key);
 }
 
-async function encryptNotes(notes) {
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, notesKey,
-    new TextEncoder().encode(JSON.stringify(notes)));
-  return JSON.stringify({ v: 1, iv: toB64(iv), ct: toB64(ct) });
+async function writeNotes(notes, key) {
+  localStorage.setItem(ENC_STORE_KEY, await encryptNotes(notes, key));
 }
 
-async function decryptNotes(blob) {
-  const { iv, ct } = JSON.parse(blob);
-  const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromB64(iv) }, notesKey, fromB64(ct));
-  const parsed = JSON.parse(new TextDecoder().decode(pt));
-  return Array.isArray(parsed) ? parsed.filter((n) => n && n.id) : [];
+function sameRevision(a, b) {
+  return a?.updatedAt === b?.updatedAt && JSON.stringify(a) === JSON.stringify(b);
 }
 
 function Ico({ d, size = 16, sw = 1.7, className }) {
@@ -63,55 +55,6 @@ const IC = {
   sun: 'M12 4V2|M12 22v-2|M4 12H2|M22 12h-2|M5 5l-1.4-1.4|M20.4 20.4 19 19|M5 19l-1.4 1.4|M20.4 3.6 19 5|M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8z',
   moon: 'M21 12.8A8.6 8.6 0 1 1 11.2 3 6.7 6.7 0 0 0 21 12.8z',
 };
-
-function uuidv4() {
-  if (window.crypto && window.crypto.randomUUID) return window.crypto.randomUUID();
-  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
-    const r = Math.random() * 16 | 0;
-    const v = c === 'x' ? r : (r & 0x3 | 0x8);
-    return v.toString(16);
-  });
-}
-
-// Reads the pre-encryption plaintext store (only used once, for migration).
-function loadLegacyNotes() {
-  try {
-    const raw = localStorage.getItem(STORE_KEY);
-    const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed.filter((n) => n && n.id) : [];
-  } catch (e) {
-    try {
-      const raw = localStorage.getItem(STORE_KEY);
-      if (raw && !localStorage.getItem(STORE_KEY + '_corrupt_latest')) {
-        const key = STORE_KEY + '_corrupt_' + new Date().toISOString();
-        localStorage.setItem(key, raw);
-        localStorage.setItem(STORE_KEY + '_corrupt_latest', key);
-      }
-    } catch (_e) {}
-    return [];
-  }
-}
-
-// Writes are queued so an older snapshot can never land after a newer one.
-// The returned promise rejects if this write fails (e.g. storage quota);
-// a failure does not block later writes.
-let writeQueue = Promise.resolve();
-function persistNotes(notes) {
-  writeQueue = writeQueue
-    .catch(() => {})
-    .then(() => encryptNotes(notes))
-    .then((blob) => localStorage.setItem(ENC_STORE_KEY, blob));
-  return writeQueue;
-}
-
-function mergeDraft(notes, draft) {
-  if (!draft || !draft.id) return notes;
-  const now = new Date().toISOString();
-  const saved = { ...draft, updatedAt: now };
-  return notes.some((n) => n.id === saved.id)
-    ? notes.map((n) => n.id === saved.id ? saved : n)
-    : [saved, ...notes];
-}
 
 function noteTitle(note) {
   return (note.title || '').trim() || 'Untitled';
@@ -172,11 +115,13 @@ function App({ initialNotes }) {
   const [deleteConfirm, setDeleteConfirm] = useState(false);
   const [shown, setShown] = useState(false);
   const saveTimer = useRef(null);
-  const savedFlashTimer = useRef(null);
-  const editSeq = useRef(0); // bumped on every edit; a write reports "saved" only if no edit followed it
-  const latestNotes = useRef(notes);
-  const latestDraft = useRef(draft);
-  const latestSaveState = useRef(saveState);
+  const edit = useRef({ draft: null, base: null });
+  const saving = useRef(null);
+  const busy = useRef(false);
+  const [working, setWorking] = useState(false);
+  const [preview, setPreview] = useState(false);
+  const [notice, setNotice] = useState('');
+  const importInput = useRef(null);
   const titleRef = useRef(null);
   const clock = useClock();
 
@@ -203,146 +148,215 @@ function App({ initialNotes }) {
     return sortedNotes.filter((n) => `${n.title || ''}\n${n.body || ''}`.toLowerCase().includes(q));
   }, [query, sortedNotes]);
 
-  const selected = useMemo(() => notes.find((n) => n.id === selectedId) || null, [notes, selectedId]);
-
-  useEffect(() => {
-    setDraft(selected ? { ...selected } : null);
+  function loadDraft(note) {
+    edit.current = { draft: note, base: note };
+    setSelectedId(note?.id ?? null);
+    setDraft(note);
     setDeleteConfirm(false);
     setSaveState('idle');
-    clearTimeout(saveTimer.current);
-  }, [selectedId]);
+  }
 
   useEffect(() => {
-    if (!selected && notes.length) setSelectedId(sortedNotes[0].id);
-  }, [notes, selected, sortedNotes]);
+    loadDraft(initialNotes[0] ?? null);
+  }, [initialNotes]);
 
-  useEffect(() => { latestNotes.current = notes; }, [notes]);
-  useEffect(() => { latestDraft.current = draft; }, [draft]);
-  useEffect(() => { latestSaveState.current = saveState; }, [saveState]);
+  function updateFromStorage(current) {
+    setNotes(current);
+    const { draft, base } = edit.current;
+    if (draft === base) {
+      const selected = current.find((note) => note.id === draft?.id) ?? current[0] ?? null;
+      if (!sameRevision(selected, draft)) loadDraft(selected);
+    }
+  }
 
-  const flashSaved = () => {
-    setSaveState('saved');
-    clearTimeout(savedFlashTimer.current);
-    savedFlashTimer.current = setTimeout(() => setSaveState('idle'), 1300);
-  };
+  async function flush(key = notesKey) {
+    clearTimeout(saveTimer.current);
+    while (saving.current) {
+      if (!await saving.current) return false;
+    }
+    const { draft, base } = edit.current;
+    if (!key || draft === base) return true;
+    setSaveState('pending');
+    saving.current = withVault(async () => {
+      const current = await readNotes(key);
+      const stored = current.find((note) => note.id === draft.id);
+      const conflict = !sameRevision(stored, base);
+      const saved = {
+        ...draft,
+        id: conflict ? crypto.randomUUID() : draft.id,
+        title: conflict ? noteTitle(draft) + ' (conflict copy)' : draft.title,
+        updatedAt: new Date().toISOString(),
+      };
+      const next = [saved, ...current.filter((note) => note.id !== saved.id)];
+      await writeNotes(next, key);
+      const latest = edit.current.draft;
+      const newer = latest !== draft;
+      const nextDraft = newer ? { ...latest, id: saved.id } : saved;
+      edit.current = { draft: nextDraft, base: saved };
+      setDraft(nextDraft);
+      setSelectedId(saved.id);
+      setNotes(next);
+      setSaveState(newer ? 'pending' : 'saved');
+      if (conflict) setNotice('Another tab changed this note. Your edits were saved as a conflict copy.');
+      return true;
+    }).catch((error) => {
+      console.error('notes: save failed', error);
+      setSaveState('error');
+      return false;
+    }).finally(() => { saving.current = null; });
+    return saving.current;
+  }
 
-  const saveFailed = (e) => {
-    console.error('notes: save failed', e);
-    clearTimeout(savedFlashTimer.current);
-    setSaveState('error');
-  };
-
-  const commitDraft = useCallback((nextDraft) => {
-    setNotes((prev) => {
-      const next = mergeDraft(prev, nextDraft);
-      const saved = next.find((n) => n.id === nextDraft.id) || nextDraft;
-      // A newer edit may be pending by the time this write lands; only the
-      // write for the latest draft may report "saved".
-      const seq = editSeq.current;
-      persistNotes(next).then(() => {
-        if (editSeq.current === seq) flashSaved();
-      }, saveFailed);
-      latestNotes.current = next;
-      latestDraft.current = saved;
-      setDraft(saved);
-      return next;
-    });
+  useEffect(() => {
+    const onHidden = () => { if (document.visibilityState === 'hidden') void flush(); };
+    const onPageHide = () => { void flush(); };
+    const onPageShow = (event) => { if (event.persisted) location.reload(); };
+    const onStorage = (event) => {
+      if (event.storageArea !== localStorage || (event.key !== ENC_STORE_KEY && event.key !== null)) return;
+      void withVault(async () => {
+        if (notesKey) updateFromStorage(await readNotes(notesKey));
+      }).catch(() => setNotice('Stored notes could not be read.'));
+    };
+    document.addEventListener('visibilitychange', onHidden);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('pageshow', onPageShow);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      document.removeEventListener('visibilitychange', onHidden);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('pageshow', onPageShow);
+      window.removeEventListener('storage', onStorage);
+      clearTimeout(saveTimer.current);
+    };
   }, []);
 
-  const scheduleSave = useCallback((nextDraft) => {
-    setDraft(nextDraft);
+  function updateDraft(patch) {
+    if (busy.current || !edit.current.draft) return;
+    const next = { ...edit.current.draft, ...patch };
+    edit.current.draft = next;
+    setDraft(next);
     setDeleteConfirm(false);
-    editSeq.current += 1;
     setSaveState('pending');
     clearTimeout(saveTimer.current);
-    saveTimer.current = setTimeout(() => commitDraft(nextDraft), 800);
-  }, [commitDraft]);
+    saveTimer.current = setTimeout(() => void flush(), 800);
+  }
 
-  useEffect(() => {
-    const flushPending = () => {
-      if (latestSaveState.current !== 'pending' || !latestDraft.current) return;
-      const next = mergeDraft(latestNotes.current, latestDraft.current);
-      // ponytail: encryption is async, so this is best-effort if the tab is
-      // torn down before it resolves. visibilitychange fires earliest.
-      persistNotes(next).catch((e) => console.error('notes: save failed', e));
-      latestNotes.current = next;
-      latestSaveState.current = 'saved';
-    };
-    const onHidden = () => { if (document.visibilityState === 'hidden') flushPending(); };
-    document.addEventListener('visibilitychange', onHidden);
-    window.addEventListener('pagehide', flushPending);
-    window.addEventListener('beforeunload', flushPending);
-    return () => {
-      flushPending();
-      document.removeEventListener('visibilitychange', onHidden);
-      window.removeEventListener('pagehide', flushPending);
-      window.removeEventListener('beforeunload', flushPending);
-      clearTimeout(saveTimer.current);
-      clearTimeout(savedFlashTimer.current);
-    };
-  }, []);
+  async function afterSave(operation) {
+    if (busy.current) return;
+    busy.current = true;
+    setWorking(true);
+    setNotice('');
+    try {
+      if (await flush()) await operation();
+    } catch (error) {
+      console.error('notes: operation failed', error);
+      setNotice('Operation failed. Stored notes were left untouched.');
+    } finally {
+      busy.current = false;
+      setWorking(false);
+    }
+  }
 
-  const createNote = useCallback(() => {
-    if (draft && saveState === 'pending') commitDraft(draft);
-    clearTimeout(saveTimer.current);
-    const now = new Date().toISOString();
-    const note = {
-      id: uuidv4(),
-      title: '',
-      body: '',
-      pinned: false,
-      createdAt: now,
-      updatedAt: now,
-    };
-    setNotes((prev) => {
-      const next = [note, ...prev];
-      persistNotes(next).catch(saveFailed);
-      return next;
-    });
-    setSelectedId(note.id);
-    setDraft(note);
-    setSaveState('saved');
-    requestAnimationFrame(() => titleRef.current?.focus());
-  }, [commitDraft, draft, saveState]);
+  function createNote() {
+    void afterSave(() => withVault(async () => {
+      const now = new Date().toISOString();
+      const note = { id: crypto.randomUUID(), title: '', body: '', pinned: false, createdAt: now, updatedAt: now };
+      const next = [note, ...await readNotes(notesKey)];
+      await writeNotes(next, notesKey);
+      setNotes(next);
+      loadDraft(note);
+      requestAnimationFrame(() => titleRef.current?.focus());
+    }));
+  }
 
-  const selectNote = (id) => {
+  function selectNote(id) {
     if (id === selectedId) return;
-    if (draft && saveState === 'pending') commitDraft(draft);
-    setSelectedId(id);
-  };
+    void afterSave(() => withVault(async () => {
+      const current = await readNotes(notesKey);
+      setNotes(current);
+      loadDraft(current.find((note) => note.id === id) ?? current[0] ?? null);
+    }));
+  }
 
-  const updateDraft = (patch) => {
-    if (!draft) return;
-    scheduleSave({ ...draft, ...patch });
-  };
-
-  const togglePin = () => {
-    if (!draft) return;
-    const next = { ...draft, pinned: !draft.pinned };
-    clearTimeout(saveTimer.current);
-    commitDraft(next);
-  };
-
-  const deleteNote = () => {
-    if (!draft) return;
+  function deleteNote() {
     if (!deleteConfirm) {
       setDeleteConfirm(true);
       return;
     }
-    clearTimeout(saveTimer.current);
-    setNotes((prev) => {
-      const next = prev.filter((n) => n.id !== draft.id);
-      persistNotes(next).catch(saveFailed);
-      const fallback = [...next].sort((a, b) => {
-        if (!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1;
-        return new Date(b.updatedAt || b.createdAt || 0) - new Date(a.updatedAt || a.createdAt || 0);
-      })[0];
-      setSelectedId(fallback?.id || null);
-      return next;
+    void afterSave(() => withVault(async () => {
+      const base = edit.current.base;
+      if (!base) return;
+      const current = await readNotes(notesKey);
+      const stored = current.find((note) => note.id === base.id);
+      if (!sameRevision(stored, base)) {
+        updateFromStorage(current);
+        setNotice('This note changed in another tab. Review it before deleting.');
+        return;
+      }
+      const next = current.filter((note) => note.id !== base.id);
+      await writeNotes(next, notesKey);
+      setNotes(next);
+      loadDraft(next[0] ?? null);
+    }));
+  }
+
+  function exportNotes(encrypted) {
+    void afterSave(() => withVault(async () => {
+      const current = await readNotes(notesKey);
+      let data = current;
+      if (encrypted) {
+        const salt = localStorage.getItem(SALT_KEY);
+        if (salt === null || fromB64(salt).length !== 16) throw new Error('Invalid vault salt');
+        data = { format: 'notes-vault', version: 1, salt, blob: JSON.parse(await encryptNotes(current, notesKey)) };
+      }
+      const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `${encrypted ? 'notes-vault' : 'notes'}-${new Date().toISOString().slice(0, 10)}.json`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }));
+  }
+
+  function importNotes(event) {
+    const file = event.target.files[0];
+    event.target.value = '';
+    if (!file) return;
+    void afterSave(async () => {
+      const data = JSON.parse(await file.text());
+      let incoming;
+      if (data?.format === 'notes-vault') {
+        if (data.version !== 1 || typeof data.salt !== 'string') throw new Error('Invalid vault');
+        const salt = fromB64(data.salt);
+        if (salt.length !== 16) throw new Error('Invalid vault salt');
+        const passphrase = prompt('Enter the password used to export this vault');
+        if (passphrase === null) return;
+        incoming = await decryptNotes(JSON.stringify(data.blob), await deriveKey(passphrase, salt));
+      } else {
+        incoming = validateNotes(data);
+      }
+
+      await withVault(async () => {
+        const current = await readNotes(notesKey);
+        const merged = new Map(current.map((note) => [note.id, note]));
+        for (const note of incoming) {
+          const existing = merged.get(note.id);
+          if (!existing || Date.parse(note.updatedAt ?? note.createdAt) >
+              (Date.parse(existing.updatedAt ?? existing.createdAt) || 0)) {
+            merged.set(note.id, note);
+          } else if (!sameRevision(existing, note) &&
+                     (note.updatedAt ?? note.createdAt) === (existing.updatedAt ?? existing.createdAt)) {
+            const copy = { ...note, id: crypto.randomUUID(), title: noteTitle(note) + ' (import copy)' };
+            merged.set(copy.id, copy);
+          }
+        }
+        const next = [...merged.values()];
+        await writeNotes(next, notesKey);
+        updateFromStorage(next);
+        setNotice('Backup imported.');
+      });
     });
-    setDraft(null);
-    setDeleteConfirm(false);
-  };
+  }
 
   const toggleTheme = () => setTheme(theme === 'dark' ? 'light' : 'dark');
 
@@ -361,9 +375,8 @@ function App({ initialNotes }) {
             <a href="/#writing">writing</a>
             <a href="/#gallery">places</a>
             <a href="/#contact">contact</a>
-            <a href="/console">console</a>
           </nav>
-          <button className="mini-btn" onClick={signOut} title="Sign out and forget the key in this tab">lock</button>
+          <button className="mini-btn" onClick={() => signOut(flush())} title="Sign out and forget the key in this tab">lock</button>
           <button className="theme-toggle" onClick={toggleTheme}
             title={theme === 'dark' ? 'Light mode' : 'Dark mode'}
             aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}>
@@ -377,7 +390,7 @@ function App({ initialNotes }) {
         <section className="hero">
           <div className="kicker">private workspace</div>
           <h1><span className="accent">Notes</span>.<br/><span className="ser">capture, search, pin</span>.</h1>
-          <p className="lede"><b>Local scratchpad</b> for quick markdown-ish notes, encrypted and stored on this browser.</p>
+          <p className="lede"><b>Local scratchpad</b> for quick Markdown notes, encrypted and stored on this browser.</p>
         </section>
 
         <input
@@ -388,9 +401,17 @@ function App({ initialNotes }) {
           aria-label="Search notes"
         />
 
+        <div className="note-actions">
+          <button className="mini-btn" disabled={working} onClick={() => exportNotes(true)}>export encrypted backup</button>
+          <button className="mini-btn" disabled={working} onClick={() => exportNotes(false)}>export plaintext JSON</button>
+          <button className="mini-btn" disabled={working} onClick={() => importInput.current.click()}>import backup</button>
+          <input type="file" hidden ref={importInput} accept=".json,application/json" onChange={importNotes} />
+        </div>
+        {notice && <p role="status">{notice}</p>}
+
         <section className="notes-shell">
           <aside className="note-list" aria-label="Notes list">
-            <button className="new-note" onClick={createNote}>+ new note</button>
+            <button className="new-note" onClick={createNote} disabled={working}>+ new note</button>
             {notes.length === 0 ? (
               <div className="empty">No notes yet. Press [+ new note] to start.</div>
             ) : filteredNotes.length === 0 ? (
@@ -399,7 +420,7 @@ function App({ initialNotes }) {
               <button
                 key={note.id}
                 className={'note-row' + (note.id === selectedId ? ' active' : '') + (note.pinned ? ' pinned' : '')}
-                onClick={() => selectNote(note.id)}>
+                onClick={() => selectNote(note.id)} disabled={working}>
                 <span>
                   <span className="note-title">{noteTitle(note)}</span>
                   <span className="note-time">{relativeTime(note.updatedAt)}</span>
@@ -413,26 +434,32 @@ function App({ initialNotes }) {
             <article className="editor" aria-label="Note editor">
               <input
                 ref={titleRef}
+                readOnly={working}
                 className="title-input"
                 value={draft.title}
                 onChange={(e) => updateDraft({ title: e.target.value })}
                 placeholder="Untitled"
                 aria-label="Note title"
               />
-              <textarea
+              {preview
+                ? <div className="body-input markdown-preview" aria-label="Markdown preview"><Markdown text={draft.body} /></div>
+                : <textarea
+                readOnly={working}
                 className="body-input"
                 value={draft.body}
                 onChange={(e) => updateDraft({ body: e.target.value })}
                 placeholder="Write here..."
                 aria-label="Note body"
-              />
+              />}
               <footer className="editor-foot">
-                <button className={'mini-btn' + (draft.pinned ? ' active' : '')} onClick={togglePin}>
+                <button className={'mini-btn' + (draft.pinned ? ' active' : '')} disabled={working} onClick={() => { updateDraft({ pinned: !draft.pinned }); void flush(); }}>
                   {draft.pinned ? 'pinned' : 'pin'}
                 </button>
-                <button className={'mini-btn danger' + (deleteConfirm ? ' confirm' : '')} onClick={deleteNote}>
+                <button className={'mini-btn danger' + (deleteConfirm ? ' confirm' : '')} disabled={working} onClick={deleteNote}>
                   {deleteConfirm ? 'confirm delete' : 'delete'}
                 </button>
+                <button className="mini-btn" onClick={() => setPreview(!preview)}>{preview ? 'edit' : 'preview'}</button>
+                {saveState === 'error' && <button className="mini-btn" onClick={() => void flush()}>retry save</button>}
                 <span className="foot-spacer"></span>
                 <span>{wordCount(draft.body)} words</span>
                 <span className={'save-state ' + saveState}>{saveState === 'pending' ? 'saving...' : saveState === 'saved' ? 'saved' : saveState === 'error' ? 'save failed' : savedTime(draft.updatedAt)}</span>
@@ -447,60 +474,88 @@ function App({ initialNotes }) {
   );
 }
 
-function Locked({ title = 'could not be decrypted', message }) {
+function Locked({ recover, title = 'could not be decrypted', message }) {
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const rotate = async () => {
+    const previous = prompt('Enter the previous password');
+    if (previous === null) return;
+    setBusy(true);
+    try {
+      await recover(previous);
+    } catch (error) {
+      console.error('notes: recovery failed', error);
+      setError('Could not open or save the vault. Stored notes were left untouched.');
+      setBusy(false);
+    }
+  };
   return (
     <main className="wrap reveal in">
       <section className="hero">
         <div className="kicker">locked</div>
         <h1><span className="accent">Notes</span> {title}.</h1>
         <p className="lede">{message} Stored notes were left untouched.</p>
-        <button className="mini-btn" onClick={signOut}>sign out</button>
+        <button className="mini-btn" onClick={() => signOut()} disabled={busy}>sign out</button>
+        {recover && <button className="mini-btn" onClick={rotate} disabled={busy}>use previous password</button>}
+        {error && <p role="alert">{error}</p>}
       </section>
     </main>
   );
 }
 
 async function boot() {
-  const root = ReactDOM.createRoot(document.getElementById('root'));
+  root = createRoot(document.getElementById('root'));
   try {
-    notesKey = await loadKey();
-  } catch (e) {
-    notesKey = null;
+    const raw = sessionStorage.getItem(SESSION_KEY);
+    if (!raw) { redirectToCredential(); return; }
+    notesKey = await crypto.subtle.importKey('raw', fromB64(raw), 'AES-GCM', false, ['encrypt', 'decrypt']);
+  } catch (error) {
+    redirectToCredential();
+    return;
   }
-  // Server session is valid (nginx served this file) but this tab has no key:
-  // the passphrase must be entered again to derive it.
-  if (!notesKey) { redirectToCredential(); return; }
 
-  const blob = localStorage.getItem(ENC_STORE_KEY);
-  let notes;
-  if (blob) {
-    try {
-      notes = await decryptNotes(blob);
-    } catch (e) {
-      root.render(<Locked message="The passphrase does not match the one these notes were encrypted with, or the data is corrupt." />);
-      return;
-    }
-  } else {
-    // One-time migration of plaintext notes. Remove the plaintext only after
-    // the ciphertext is written and round-trips.
-    // Editing stays blocked until migration succeeds, so plaintext is never
-    // left behind next to ciphertext.
-    notes = loadLegacyNotes();
-    if (localStorage.getItem(STORE_KEY) !== null) {
-      try {
-        await persistNotes(notes);
-        const check = await decryptNotes(localStorage.getItem(ENC_STORE_KEY));
-        if (check.length !== notes.length) throw new Error('round-trip mismatch');
-        localStorage.removeItem(STORE_KEY);
-      } catch (e) {
-        console.error('notes: migration failed; plaintext kept', e);
-        try { localStorage.removeItem(ENC_STORE_KEY); } catch (_e) {}
-        root.render(<Locked title="could not be encrypted" message="Existing plaintext notes could not be encrypted (storage full or unavailable). Editing is disabled; reload to retry." />);
-        return;
+  let migrating = false;
+  try {
+    const notes = await withVault(async () => {
+      const blob = localStorage.getItem(ENC_STORE_KEY);
+      const legacy = localStorage.getItem(STORE_KEY);
+      if (legacy === null) return blob === null ? [] : decryptNotes(blob, notesKey);
+      migrating = true;
+      const original = validateNotes(JSON.parse(legacy));
+      if (blob !== null) {
+        const existing = await decryptNotes(blob, notesKey);
+        if (JSON.stringify(existing) !== JSON.stringify(original)) throw new Error('Migration data differs');
+      } else {
+        const encrypted = await encryptNotes(original, notesKey);
+        try {
+          localStorage.setItem(ENC_STORE_KEY, encrypted);
+          const verified = await decryptNotes(localStorage.getItem(ENC_STORE_KEY), notesKey);
+          if (JSON.stringify(verified) !== JSON.stringify(original)) throw new Error('Migration data differs');
+        } catch (error) {
+          if (localStorage.getItem(ENC_STORE_KEY) === encrypted) localStorage.removeItem(ENC_STORE_KEY);
+          throw error;
+        }
       }
-    }
+      localStorage.removeItem(STORE_KEY);
+      return original;
+    });
+    root.render(<App initialNotes={notes} />);
+  } catch (error) {
+    console.error('notes: vault could not be opened', error);
+    const recover = !migrating && (async (previous) => {
+      await withVault(async () => {
+        const salt = fromB64(localStorage.getItem(SALT_KEY));
+        const blob = localStorage.getItem(ENC_STORE_KEY);
+        if (salt.length !== 16 || blob === null) throw new Error('Vault unavailable');
+        const original = await decryptNotes(blob, await deriveKey(previous, salt));
+        await writeNotes(original, notesKey);
+        root.render(<App initialNotes={original} />);
+      });
+    });
+    root.render(<Locked recover={recover} title={migrating ? 'migration paused' : undefined}
+      message={migrating ? 'Existing plaintext notes could not be verified and migrated. Editing is disabled.'
+        : 'The passphrase does not match, the data is corrupt, or storage is unavailable.'} />);
   }
-  root.render(<App initialNotes={notes} />);
 }
 
 boot();

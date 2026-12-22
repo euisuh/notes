@@ -6,8 +6,11 @@ services:
     restart: unless-stopped
     ports:
       - "127.0.0.1:8088:80"
+    environment:
+      NOTES_TRUSTED_PROXY: ${NOTES_TRUSTED_PROXY:-unix:}
     depends_on:
-      - notes-backend
+      notes-backend:
+        condition: service_healthy
 
   notes-backend:
     build: ./backend
@@ -17,6 +20,11 @@ services:
     env_file:
       - path: .env
         required: false
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8080/notes/api/health', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
     # Reads NOTES_CREDENTIAL, NOTES_SESSION_SECRET, NOTES_COOKIE_SECURE from .env.
     # No defaults: without a credential and secret the backend refuses every
     # login and nginx refuses every notes request.

@@ -12,11 +12,21 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Frontend build
+        run: |
+          npm ci
+          npm run build
       - name: Backend unit tests
         working-directory: backend
         run: |
-          pip install -r requirements.txt
+          pip install --require-hashes -r requirements.txt
           python -m unittest -v
+      - name: Backend dependency audit
+        run: pipx run pip-audit --require-hashes -r backend/requirements.txt
       - name: Build and start stack
         run: |
           {
@@ -25,11 +35,15 @@ jobs:
           } > .env
           docker compose up -d --build --wait || { docker compose logs; exit 1; }
           docker compose exec -T notes-nginx nginx -t
+      - name: Browser tests
+        run: |
+          npx playwright install --with-deps chromium
+          npm test
       - name: Gate test
         env:
           CRED_ID: ci@example.com
           CRED_PW: ci-pass:word
-        run: tests/gate_test.sh http://127.0.0.1:8088
+        run: tests/gate_test.sh http://localhost:8088
       - name: Logs on failure
         if: failure()
         run: docker compose logs

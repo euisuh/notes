@@ -1,0 +1,16 @@
+{
+  "name": "notes",
+  "private": true,
+  "scripts": {
+    "build": "esbuild public/notes-app.jsx public/credential-app.jsx public/theme.js --bundle --minify --outdir=dist && cp -R public/notes public/credential public/favicon.* public/robots.txt dist/",
+    "test": "playwright test"
+  },
+  "dependencies": {
+    "react": "18.3.1",
+    "react-dom": "18.3.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.64.1",
+    "esbuild": "0.28.2"
+  }
+}
