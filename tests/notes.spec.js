@@ -13,6 +13,15 @@ let cookies;
 let salt;
 let key;
 
+function holdVault(page) {
+  return page.evaluate(() => new Promise((ready) => {
+    void navigator.locks.request('ej_notes_enc', () => new Promise((release) => {
+      window.releaseVault = release;
+      ready();
+    }));
+  }));
+}
+
 test.beforeAll(async ({ browser }) => {
   const page = await browser.newPage();
   await page.goto(url + '/credential?service=notes');
@@ -126,12 +135,7 @@ test('concurrent tabs keep new notes and preserve both conflicting edits', async
   await page.getByRole('button', { name: /Original/ }).click();
   await expect(body(page)).toHaveValue('first body');
   // Hold the vault lock until both tabs have an edit based on the same revision.
-  await page.evaluate(() => new Promise((ready) => {
-    void navigator.locks.request('ej_notes_enc', () => new Promise((release) => {
-      window.releaseVault = release;
-      ready();
-    }));
-  }));
+  await holdVault(page);
   await body(page).fill('first revision');
   await body(other).fill('second revision');
   await page.evaluate(() => window.releaseVault());
@@ -147,6 +151,28 @@ test('concurrent tabs keep new notes and preserve both conflicting edits', async
     revisions.push(await body(page).inputValue());
   }
   expect(revisions.sort()).toEqual(['first revision', 'second revision']);
+});
+
+test('a stale confirmation cannot delete a changed note', async ({ page, context }) => {
+  await page.goto('/notes');
+  await create(page, 'Keep this note', 'before');
+  const other = await context.newPage();
+  await other.goto('/notes');
+  await expect(body(other)).toHaveValue('before');
+
+  await page.getByRole('button', { name: 'delete', exact: true }).click();
+  await holdVault(page);
+  await body(other).fill('changed in the other tab');
+  await expect.poll(() => page.evaluate(async () => {
+    const { pending } = await navigator.locks.query();
+    return pending.filter(({ name }) => name === 'ej_notes_enc').length;
+  })).toBe(1);
+  await page.getByRole('button', { name: 'confirm delete' }).click();
+  await page.evaluate(() => window.releaseVault());
+
+  await expect(page.getByRole('status')).toContainText('Review it before deleting');
+  await expect(body(page)).toHaveValue('changed in the other tab');
+  await expect(page.getByRole('button', { name: 'delete', exact: true })).toBeVisible();
 });
 
 test('switching flushes the newest draft and a failed write can be retried', async ({ page }) => {

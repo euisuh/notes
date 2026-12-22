@@ -283,14 +283,15 @@ function App({ initialNotes }) {
       setDeleteConfirm(true);
       return;
     }
+    const base = edit.current.base;
+    if (!base) return;
     void afterSave(() => withVault(async () => {
-      const base = edit.current.base;
-      if (!base) return;
       const current = await readNotes(notesKey);
       const stored = current.find((note) => note.id === base.id);
       if (!sameRevision(stored, base)) {
         updateFromStorage(current);
-        setNotice('This note changed in another tab. Review it before deleting.');
+        setDeleteConfirm(false);
+        setNotice('This note changed since you requested deletion. Review it before deleting.');
         return;
       }
       const next = current.filter((note) => note.id !== base.id);
