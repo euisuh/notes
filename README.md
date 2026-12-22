@@ -65,6 +65,16 @@ Sessions expire after 12 hours. Changing `NOTES_CREDENTIAL` or `NOTES_SESSION_SE
 
 - Docker + Docker Compose
 
+### Prebuilt images
+
+Copy `docker-compose.yml` into a directory and create a `.env` from the settings below.
+
+```bash
+docker compose up -d --no-build
+```
+
+The [v1.0.0 release](https://github.com/euisuh/notes/releases/tag/v1.0.0) provides public [notes](https://github.com/euisuh/notes/pkgs/container/notes) and [notes-auth](https://github.com/euisuh/notes/pkgs/container/notes-auth) images for Linux amd64 and arm64. Set `NOTES_VERSION=v1.0.0` in `.env` to pin both images. Each tagged release runs CI before publishing.
+
 ### Build from source
 
 ```bash
@@ -77,10 +87,6 @@ docker compose up -d --build
 Runs on `127.0.0.1:8088` by default. Use HTTPS through a reverse proxy for production. The browser needs a secure context and Web Locks support to edit notes.
 
 Close notes tabs from the previous release before editing after an upgrade.
-
-### Container releases
-
-The tag workflow runs CI before publishing the `notes` and `notes-auth` images for Linux amd64 and arm64. Build from source until both GHCR packages can be pulled anonymously.
 
 For custom branding in a source build, edit `data-brand` and `data-tz` on the root element in both page templates. The defaults are `notes` and the browser's local timezone. For a fixed timezone, use an IANA name such as `Asia/Seoul`.
 
